@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#090b10" />
+    <title>ELcoder — Offline</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #090b10;
+        color: #f1f5f9;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      .card {
+        max-width: 360px;
+        width: 100%;
+        padding: 28px;
+        border-radius: 16px;
+        background: #11151d;
+        border: 1px solid #202736;
+        text-align: center;
+      }
+      h1 { font-size: 18px; margin: 0 0 8px; }
+      p { font-size: 14px; color: #94a3b8; line-height: 1.5; margin: 0 0 20px; }
+      button {
+        background: #38bdf8;
+        color: #082f49;
+        border: 0;
+        border-radius: 10px;
+        padding: 12px 18px;
+        font-weight: 600;
+        font-size: 14px;
+        width: 100%;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>You are offline</h1>
+      <p>
+        ELcoder will reconnect automatically once your network returns. Any queued approvals will sync safely with idempotency protection.
+      </p>
+      <button onclick="window.location.reload()">Retry Connection</button>
+    </main>
+  </body>
+</html>

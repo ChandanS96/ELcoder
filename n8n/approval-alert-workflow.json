@@ -1,0 +1,254 @@
+{
+  "name": "ELcoder Approval Alert Dispatcher",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "elcoder-approval-pending",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "node-webhook-trigger",
+      "name": "Approval Pending Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 340],
+      "webhookId": "elcoder-approval-pending"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst secret = $env.N8N_WEBHOOK_SECRET;\nif (!secret) {\n  throw new Error('Missing N8N_WEBHOOK_SECRET environment variable in n8n');\n}\n\nconst headers = $input.first().json.headers || {};\nconst timestamp = headers['x-elcoder-timestamp'];\nconst nonce = headers['x-elcoder-nonce'];\nconst signature = headers['x-elcoder-signature'];\nconst runnerId = headers['x-elcoder-runner-id'] || 'elcoder-bridge';\n\nif (!timestamp || !nonce || !signature) {\n  return [{ json: { valid: false, reason: 'missing_signature_headers', statusCode: 401 } }];\n}\n\nconst nowSec = Math.floor(Date.now() / 1000);\nconst tsSec = Number(timestamp);\nconst maxSkew = Number($env.WEBHOOK_MAX_SKEW_SECONDS || 300);\nif (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > maxSkew) {\n  return [{ json: { valid: false, reason: 'timestamp_out_of_range', statusCode: 401 } }];\n}\n\nconst rawBody = $input.first().binary?.data\n  ? Buffer.from($input.first().binary.data.data, 'base64').toString('utf8')\n  : JSON.stringify($input.first().json.body || {});\n\nconst bodyHash = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');\nconst canonical = ['POST', '/webhook/elcoder-approval-pending', String(timestamp), String(nonce), bodyHash].join('\\n');\nconst expectedHex = crypto.createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');\nconst providedHex = String(signature).replace(/^sha256=/, '');\n\nlet matched = false;\nif (/^[0-9a-f]{64}$/i.test(providedHex)) {\n  matched = crypto.timingSafeEqual(\n    Buffer.from(expectedHex, 'hex'),\n    Buffer.from(providedHex, 'hex')\n  );\n}\n\nif (!matched) {\n  return [{ json: { valid: false, reason: 'invalid_signature', statusCode: 401 } }];\n}\n\nconst payload = JSON.parse(rawBody);\nconst reqData = payload.approval || {};\nconst deepLink = reqData.deepLink || `${($env.PWA_BASE_URL || '').replace(/\\/$/, '')}/?request=${encodeURIComponent(reqData.id || '')}`;\n\nconst cmdPreview = reqData.terminalCommand\n  ? reqData.terminalCommand.slice(0, 220)\n  : '(no terminal command)';\nconst diffStats = reqData.diffStats || { filesChanged: 0, additions: 0, deletions: 0 };\nconst expiresAtIso = reqData.expiresAt || '';\n\nconst messageBody = [\n  `[${String(reqData.riskLevel || 'medium').toUpperCase()}] ELcoder Approval Required`,\n  `Project: ${reqData.projectName || 'Workspace'}`,\n  `Action: ${reqData.title || 'Permission Request'}`,\n  `Command: ${cmdPreview}`,\n  `Diff: ${diffStats.filesChanged} file(s), +${diffStats.additions} / -${diffStats.deletions}`,\n  `Expires: ${expiresAtIso}`,\n  `Review: ${deepLink}`\n].join('\\n');\n\nreturn [{\n  json: {\n    valid: true,\n    runnerId,\n    requestId: reqData.id,\n    ownerId: reqData.ownerId,\n    title: reqData.title,\n    riskLevel: reqData.riskLevel || 'medium',\n    deepLink,\n    messageBody,\n    pushSubscriptions: payload.pushSubscriptions || [],\n    whatsappRecipient: payload.whatsappRecipient || $env.DEFAULT_WHATSAPP_TO || '',\n    callbackAckUrl: payload.ackCallbackUrl || `${($env.BRIDGE_BASE_URL || '').replace(/\\/$/, '')}/api/v1/webhooks/n8n/ack`\n  }\n}];"
+      },
+      "id": "node-verify-hmac",
+      "name": "Verify HMAC & Format Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 340]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "node-if-valid",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 340]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: $json.reason || 'unauthorized' } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "node-respond-401",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 500]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { accepted: true, requestId: $json.requestId } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "node-respond-202",
+      "name": "Accept Webhook (202)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 180]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $env.WHATSAPP_PHONE_NUMBER_ID }}/messages",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.WHATSAPP_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  messaging_product: 'whatsapp',\n  to: $json.whatsappRecipient,\n  type: 'text',\n  text: {\n    preview_url: true,\n    body: $json.messageBody\n  }\n} }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "node-whatsapp-send",
+      "name": "Send WhatsApp Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 340],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst secret = $env.N8N_WEBHOOK_SECRET;\nconst meta = $('Verify HMAC & Format Alert').first().json;\nconst waOutput = $input.first().json;\nconst failed = Boolean(waOutput.error);\n\nconst ackPayload = {\n  requestId: meta.requestId,\n  channel: 'whatsapp',\n  provider: 'meta_whatsapp_cloud',\n  status: failed ? 'failed' : 'sent',\n  providerMessageId: failed ? null : (waOutput.messages?.[0]?.id || null),\n  error: failed ? String(waOutput.error?.message || waOutput.error) : null,\n  sentAt: new Date().toISOString()\n};\n\nconst rawBody = JSON.stringify(ackPayload);\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst nonce = crypto.randomBytes(16).toString('hex');\nconst ackUrl = new URL(meta.callbackAckUrl);\nconst bodyHash = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');\nconst canonical = ['POST', ackUrl.pathname, timestamp, nonce, bodyHash].join('\\n');\nconst signature = 'sha256=' + crypto.createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');\n\nreturn [{\n  json: {\n    ackUrl: meta.callbackAckUrl,\n    rawBody,\n    timestamp,\n    nonce,\n    signature,\n    runnerId: 'n8n-alert-workflow'\n  }\n}];"
+      },
+      "id": "node-sign-ack",
+      "name": "Sign Delivery ACK",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1220, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.ackUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-elcoder-runner-id",
+              "value": "={{ $json.runnerId }}"
+            },
+            {
+              "name": "x-elcoder-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-elcoder-nonce",
+              "value": "={{ $json.nonce }}"
+            },
+            {
+              "name": "x-elcoder-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "node-send-ack",
+      "name": "Post Signed ACK to Bridge",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1460, 340]
+    }
+  ],
+  "connections": {
+    "Approval Pending Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC & Format Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC & Format Alert": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Accept Webhook (202)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send WhatsApp Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Alert": {
+      "main": [
+        [
+          {
+            "node": "Sign Delivery ACK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sign Delivery ACK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign Delivery ACK": {
+      "main": [
+        [
+          {
+            "node": "Post Signed ACK to Bridge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
